@@ -8,6 +8,7 @@ const statePath = join(dir, "kodik-state.json");
 const now = Date.now();
 const hour = 3600000;
 const records = new Map();
+let deferred = 0;
 const types = ["anime", "anime-serial"];
 
 async function request(url) {
@@ -39,10 +40,15 @@ function put(row) {
   if (
     !types.includes(row.type) ||
     !row.id ||
-    !Number.isFinite(time) ||
-    time > now + 300000
+    !Number.isFinite(time)
   )
     throw Error("Invalid record");
+  // В выдаче бывают будущие даты. Перечитаем их с начала списка,
+  // не сдвигая курсор и не затирая последнюю известную запись.
+  if (time > now) {
+    deferred++;
+    return null;
+  }
   const id = Number(row.shikimori_id);
   const usable =
     Number.isSafeInteger(id) &&
@@ -99,12 +105,13 @@ async function build() {
     )
       throw Error("Unexpected pagination");
     const page = await listPage(next);
-    const times = page.results.map(put);
+    const times = page.results.map(put).filter((time) => time !== null);
     cursor = Math.max(cursor, ...times);
     if (Math.min(...times) < since) break;
     if (!page.next_page) throw Error("Missing continuation");
     next = new URL(page.next_page);
   }
+  if (!cursor) throw Error("Missing valid timestamps");
   const ids = [
     ...new Set([...records.values()].map(([id]) => id).filter(Boolean)),
   ].sort((a, b) => a - b);
@@ -123,6 +130,7 @@ async function build() {
   console.log({
     full,
     pages,
+    deferred,
     records: records.size,
     ids: ids.length,
     bytes: text.length,
