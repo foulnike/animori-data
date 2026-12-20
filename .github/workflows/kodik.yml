@@ -2,8 +2,7 @@ name: kodik-index
 on:
   workflow_dispatch:
   schedule:
-    # Резервные проверки на случай задержек и пропущенных событий GitHub.
-    - cron: '17,47 * * * *'
+    - cron: '47 3 * * *'
 permissions:
   contents: write
 concurrency:
@@ -14,49 +13,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Проверить возраст опубликованного индекса
-        id: freshness
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          updated=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/kodik-v1" \
-            --jq '.assets[] | select(.name == "kodik-v1.json" and .state == "uploaded" and .size > 0) | .updated_at' || true)
-          # Допуск 5 минут на разброс времени старта и публикацию.
-          if [[ -n "$updated" ]] && stamp=$(date -u -d "$updated" +%s); then
-            age=$(( $(date -u +%s) - stamp ))
-            if (( age >= 0 && age < 115 * 60 )); then
-              echo "fresh=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
       - uses: actions/checkout@v4
-        if: steps.freshness.outputs.fresh != 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: steps.freshness.outputs.fresh != 'true'
         with:
           node-version: 22
-      - uses: actions/cache@v4
-        if: steps.freshness.outputs.fresh != 'true'
-        with:
-          path: kodik-state.json
-          key: kodik-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: kodik-state-v1-
       - run: node scripts/build-kodik.mjs
-        if: steps.freshness.outputs.fresh != 'true'
         env:
           KODIK_TOKEN: ${{ secrets.KODIK_TOKEN }}
       - name: Обновить отдельный файл доступности
-        if: steps.freshness.outputs.fresh != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node scripts/kodik-notes.mjs > "$RUNNER_TEMP/kodik.md"
           if gh release view kodik-v1 >/dev/null 2>&1; then
+            gh release download kodik-v1 -p kodik-v1.json -O "$RUNNER_TEMP/previous.json"
+            node scripts/kodik-notes.mjs kodik-v1.json "$RUNNER_TEMP/previous.json" > "$RUNNER_TEMP/kodik.md"
             gh release upload kodik-v1 kodik-v1.json --clobber
             gh release edit kodik-v1 --notes-file "$RUNNER_TEMP/kodik.md"
           else
+            node scripts/kodik-notes.mjs > "$RUNNER_TEMP/kodik.md"
             gh release create kodik-v1 kodik-v1.json --prerelease --latest=false --title "Индекс доступности Kodik" --notes-file "$RUNNER_TEMP/kodik.md"
           fi
